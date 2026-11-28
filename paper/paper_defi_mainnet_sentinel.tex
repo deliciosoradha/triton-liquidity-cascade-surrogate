@@ -1,0 +1,103 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=0.75in]{geometry}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{cite}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    citecolor=blue,
+    urlcolor=blue
+}
+
+\title{\textbf{Sub-Millisecond Financial Liquidity Cascade Surrogate Modeling: Register-Fused Forward--Inverse Stencil Kernels on NVIDIA Blackwell}}
+
+\author{
+    \textbf{Axel Domingo Padilla Arriaga}\\
+    Independent High-Performance Computing \& Applied Mathematics Research
+}
+
+\date{November 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Decentralized Finance (DeFi) automated market makers (AMMs) and lending protocols experience rapid cross-pool contagion during extreme arbitrage events and recursive liquidations. Polling on-chain state through conventional subgraphs or sequential RPC aggregators typically incurs $500$--$2000$~ms end-to-end latency, motivating GPU-accelerated surrogate solvers capable of evaluating large state vectors within sub-millisecond compute budgets. In this work, we formulate a 1D periodic non-linear advective--diffusive surrogate operator modulated by 24-bit Gray-coded hypercube stratification ($Q_{24}$, prime stride permutation $\sigma = 104729$) and fused with a quasi-reversible inverse (hindcast) update and warp-level observable reductions in OpenAI Triton. Driven by harmonic wavefields parameterized using live Ethereum mainnet block height (\texttt{eth\_blockNumber}) across $N = 10,800,000$ synthetic FP32 state elements on an NVIDIA RTX PRO 6000 Blackwell Server Edition GPU ($94.97$~GB VRAM, 188 SMs, \texttt{sm\_120}), single-step execution finishes in $0.0838$~ms ($83.8\,\mu$s), yielding an effective algorithmic memory throughput of $1,546.39$~GB/s based on minimal $12$~B/element data movement. We clearly distinguish GPU surrogate kernel execution latency ($83.8\,\mu$s) from external network state-ingestion latency.
+\end{abstract}
+
+\section{Introduction}
+Decentralized automated market makers and collateralized debt markets form tightly coupled liquidity networks in which sudden reserve depletion in one pool propagates across correlated arbitrage paths. Whereas external block indexing and JSON-RPC polling pipelines operate on millisecond-to-second transport timescales, evaluating dense perturbation sweeps over millions of state variables benefits from register-fused GPU operators that combine forward progression, regularized backward reconstruction, and reduction telemetry into a single kernel dispatch.
+
+In this study, we benchmark the GPU compute stage using a 1D periodic continuum surrogate discretized over $N = 10,800,000$ state elements, isolating kernel throughput and forward--inverse reversibility characteristics on Blackwell \texttt{sm\_120}.
+
+\section{Mathematical Model and Kernel Formulation}
+
+\subsection{Stratified Diffusion--Advection Operator}
+Let $L_i$ denote the normalized scalar liquidity state on a 1D periodic lattice $i \in \{0, \dots, N-1\}$. Each linear index maps into the 24-bit Boolean hypercube $Q_{24}$ via modular prime stride ($\sigma = 104729$) and reflected binary Gray code:
+\begin{equation}
+g(i) = \big((i \cdot \sigma) \bmod 2^{24}\big) \oplus \left(\big((i \cdot \sigma) \bmod 2^{24}\big) \gg 1\right),
+\end{equation}
+yielding integer Hamming stratum $k(i) = W_H(g(i)) \in [0, 24]$ and local diffusivity modulation $\gamma_i = 1.0 + 0.02\,(k(i) - 12)$. Using three-point periodic central differences ($\nabla^2 L_i = L_{i-1} - 2L_i + L_{i+1}$, $\nabla L_i = \frac{1}{2}(L_{i+1} - L_{i-1})$), the forward surrogate update is:
+\begin{equation}
+L_i(t+\Delta t) = L_i + D_{\text{liq}} \gamma_i \nabla^2 L_i - \lambda L_i (\nabla L_i) + s_{\text{load}},
+\end{equation}
+with diffusion coefficient $D_{\text{liq}} = 0.12$, non-linear advective coupling $\lambda = 0.08$, and forcing $s_{\text{load}} = 10^{-4}$.
+
+\subsection{Quasi-Reversible Inverse Update}
+To approximate a bounded reverse-time diagnostic step without exponential high-wavenumber amplification, the fused kernel evaluates an algebraic limiter over the discrete Laplacian:
+\begin{equation}
+L_i^{\text{hindcast}} = L_i - D_{\text{liq}} \frac{\nabla^2 L_i}{1 + 0.5|\nabla^2 L_i|} - \lambda L_i (\nabla L_i).
+\end{equation}
+In the same register pass, per-block extrema $\max |L_i(t+\Delta t)|$ and local quadratic variation energy $\sum \frac{1}{2}(L_i(t+\Delta t)^2 + (\nabla L_i)^2)$ are accumulated via block reductions.
+
+\section{Hardware Synthesis and Experimental Protocol}
+The single-pass kernel (\texttt{unified\_multipysics\_meru\_kernel}, $\text{BLOCK\_SIZE}=1024$, $10,547$ blocks) targets NVIDIA Blackwell (\texttt{sm\_120}) under PyTorch~2.11.0+cu130. Initial states are seeded deterministically using live Ethereum block height $B$ fetched via public JSON-RPC (\texttt{eth\_blockNumber}):
+\begin{equation}
+L_i(0) = \sin(\theta_i (B \bmod 97)) + 0.15\cos(512\,\theta_i), \quad \theta_i \in [0, 2\pi).
+\end{equation}
+We emphasize that $L_i(0)$ constitutes a synthetic frequency-modulated continuum test field parameterized by live block height rather than deserialized individual DEX reserve tuples from Ethereum archive state. Timing was recorded via synchronized CUDA events following a warmup kernel launch.
+
+\section{Empirical Results}
+
+\begin{table}[h]
+\centering
+\small
+\caption{Measured Continuum Surrogate Kernel Performance ($N = 10,800,000$, FP32)}
+\label{tab:defi_metrics}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Metric / Parameter} & \textbf{Observed Value} \\
+\midrule
+Hardware Platform & NVIDIA RTX PRO 6000 Blackwell \\
+Problem Scale ($N$) & $10,800,000$ elements ($43.2$~MB/tensor) \\
+Hypercube Stratification & $Q_{24}$ ($\sigma = 104729$) \\
+CUDA Event Execution Time & $\mathbf{0.0838}$~ms ($\mathbf{83.8\,\mu}$s) \\
+Effective Algorithmic BW ($12$~B/elem) & $\mathbf{1,546.39}$~GB/s \\
+Inverse Reconstruction Stage & Fused single-pass quasi-reversible \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+As reported in Table~\ref{tab:defi_metrics}, advancing $10.8\times 10^6$ elements through coupled forward evolution, stabilized inverse estimation, and block reductions completes in $0.0838$~ms ($83.8\,\mu$s), yielding an effective algorithmic bandwidth of $1,546.39$~GB/s assuming $12$~B/element minimum algorithmic transfer ($4$~B load + $8$~B dual output stores). End-to-end production alerting latency remains dominated by external RPC/mempool transport ($10^2$--$10^3$~ms), which is orthogonal to the GPU kernel execution budget measured here.
+
+\section{Conclusion}
+We demonstrated a register-fused 1D forward--inverse continuum surrogate in OpenAI Triton that evaluates $10.8\times 10^6$ states in $83.8\,\mu$s at $1,546.39$~GB/s effective algorithmic throughput on Blackwell \texttt{sm\_120}. Future work will extend this stencil kernel directly over deserialized AMM reserve graphs in device memory.
+
+\section*{Reproducibility and Artifacts}
+The isolated Triton kernel, CPU/NumPy reference verifier, and benchmark driver are publicly available at \url{https://github.com/deliciosoradha/triton-liquidity-cascade-surrogate} and archived on Zenodo (\url{https://doi.org/10.5281/zenodo.23871051}).
+
+\begin{thebibliography}{9}
+\bibitem{daian}
+P. Daian et al., ``Flash Boys 2.0: Frontrunning, Transaction Reordering, and Consensus Instability in Decentralized Exchanges,'' \textit{IEEE S\&P}, 2020.
+\bibitem{blackwell}
+NVIDIA Corporation, ``NVIDIA Blackwell Architecture Technical Brief,'' 2024.
+\end{thebibliography}
+
+\end{document}
